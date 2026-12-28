@@ -629,7 +629,11 @@ class OBDConnection {
 
   async send(cmd, timeout = 5000) {
     if (!this.connected) throw new Error('Not connected');
-    while (this._sending) await sleep(50);
+    const lockWaitStart = Date.now();
+    while (this._sending) {
+      if (Date.now() - lockWaitStart > timeout + 2000) { this._sending = false; break; }
+      await sleep(50);
+    }
     this._sending = true;
     try {
       return await new Promise((resolve, reject) => {
@@ -690,7 +694,7 @@ class OBDConnection {
 
   async queryPID(pid) {
     try {
-      const resp = await this.send('01' + pid, 3000);
+      const resp = await this.send('01' + pid, 1500);
       return this.parseResponse(resp, pid);
     } catch (e) {
       return null;
@@ -1337,10 +1341,33 @@ class App {
   async _queryAndStore(pid) {
     const bytes = await this.conn.queryPID(pid);
     if (bytes) {
+      this._consecutiveTimeouts = 0;
       const def = PID_DEFS[pid];
       if (def) {
         const val = def.bytes === 1 ? def.decode(bytes[0] || 0) : def.decode(bytes[0] || 0, bytes[1] || 0);
         this.data.set(pid, val);
+      }
+    } else {
+      this._consecutiveTimeouts = (this._consecutiveTimeouts || 0) + 1;
+      if (this._consecutiveTimeouts >= 10) {
+        this._consecutiveTimeouts = 0;
+        toast('Connection stalled — resetting adapter...', 'warning');
+        try {
+          this.conn._sending = false;
+          this.conn.buffer = '';
+          this.conn.resolver = null;
+          await this.conn.send('ATZ', 3000);
+          await sleep(500);
+          await this.conn.send('ATE0');
+          await this.conn.send('ATS1');
+          await this.conn.send('ATH0');
+          await this.conn.send('ATSP6');
+          toast('Adapter reset — resuming', 'success');
+        } catch (e) {
+          toast('Reset failed — reconnecting...', 'error');
+          this.polling = false;
+          this._handleDisconnect();
+        }
       }
     }
   }
