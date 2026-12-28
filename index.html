@@ -340,9 +340,11 @@ body{
       <div class="trip-grid" id="trip-grid"></div>
       <div id="trip-chart-wrap"><canvas id="trip-chart"></canvas></div>
       <div class="trip-controls">
-        <button class="btn btn-primary btn-sm" onclick="app.trip.reset()">Reset Trip</button>
-        <button class="btn btn-ghost btn-sm" onclick="app.exportCSV()">Export CSV</button>
+        <button class="btn btn-primary btn-sm" onclick="app.saveTrip()">Save Trip</button>
+        <button class="btn btn-ghost btn-sm" onclick="app.trip.reset(); toast('Trip reset')">Reset</button>
+        <button class="btn btn-ghost btn-sm" onclick="app.exportCSV()">CSV</button>
       </div>
+      <div id="trip-history" style="margin-top:16px"></div>
     </section>
 
     <!-- Info View -->
@@ -1018,29 +1020,109 @@ class TripComputer {
     this.lastSpeedTime = null;
     this.lastSpeed = 0;
     this.speedHistory = [];
+    this.rpmHistory = [];
+    this.fuelUsedL = 0;
+    this.lastFuelTime = null;
+    this.maxCoolant = 0;
+    this.minCoolant = 999;
+    this.maxLoad = 0;
+    this.avgLoadSamples = [];
+    this.idleTime = 0;
+    this.movingTime = 0;
+    this.lastUpdateTime = null;
+    this.maxThrottle = 0;
   }
 
   update(pid, value) {
     const now = Date.now();
+    const dt = this.lastUpdateTime ? (now - this.lastUpdateTime) : 0;
+    this.lastUpdateTime = now;
+
     if (pid === '0D') {
       if (this.lastSpeedTime) {
         const dtHours = (now - this.lastSpeedTime) / 3600000;
         this.distanceKm += this.lastSpeed * dtHours;
+        if (this.lastSpeed < 2) this.idleTime += now - this.lastSpeedTime;
+        else this.movingTime += now - this.lastSpeedTime;
       }
       this.lastSpeed = value;
       this.lastSpeedTime = now;
       this.speedSamples.push(value);
       this.speedHistory.push({ t: now, v: value });
-      if (this.speedHistory.length > 300) this.speedHistory.shift();
+      if (this.speedHistory.length > 600) this.speedHistory.shift();
       if (value > this.maxSpeed) this.maxSpeed = value;
     }
-    if (pid === '0C' && value > this.maxRPM) this.maxRPM = value;
+    if (pid === '0C') {
+      if (value > this.maxRPM) this.maxRPM = value;
+      this.rpmHistory.push({ t: now, v: value });
+      if (this.rpmHistory.length > 600) this.rpmHistory.shift();
+    }
+    if (pid === '10' && value > 0) {
+      if (this.lastFuelTime) {
+        const dtSec = (now - this.lastFuelTime) / 1000;
+        const fuelGPerSec = value;
+        const fuelLPerSec = fuelGPerSec / 820;
+        this.fuelUsedL += fuelLPerSec * dtSec;
+      }
+      this.lastFuelTime = now;
+    }
+    if (pid === '05') {
+      if (value > this.maxCoolant) this.maxCoolant = value;
+      if (value < this.minCoolant) this.minCoolant = value;
+    }
+    if (pid === '04') {
+      if (value > this.maxLoad) this.maxLoad = value;
+      this.avgLoadSamples.push(value);
+    }
+    if (pid === '11' && value > this.maxThrottle) this.maxThrottle = value;
   }
 
   get elapsed() { return Date.now() - this.startTime; }
   get avgSpeed() {
     if (!this.speedSamples.length) return 0;
     return this.speedSamples.reduce((a, b) => a + b, 0) / this.speedSamples.length;
+  }
+  get avgLoad() {
+    if (!this.avgLoadSamples.length) return 0;
+    return this.avgLoadSamples.reduce((a, b) => a + b, 0) / this.avgLoadSamples.length;
+  }
+  get mileageKmL() {
+    if (this.fuelUsedL < 0.001) return 0;
+    return this.distanceKm / this.fuelUsedL;
+  }
+  get fuelPer100km() {
+    if (this.distanceKm < 0.01) return 0;
+    return (this.fuelUsedL / this.distanceKm) * 100;
+  }
+
+  toSummary() {
+    return {
+      date: new Date(this.startTime).toISOString(),
+      durationMs: this.elapsed,
+      distanceKm: +this.distanceKm.toFixed(2),
+      avgSpeedKmh: +this.avgSpeed.toFixed(1),
+      maxSpeedKmh: this.maxSpeed,
+      maxRPM: this.maxRPM,
+      fuelUsedL: +this.fuelUsedL.toFixed(3),
+      mileageKmL: +this.mileageKmL.toFixed(1),
+      fuelPer100km: +this.fuelPer100km.toFixed(2),
+      maxCoolant: this.maxCoolant,
+      avgLoad: +this.avgLoad.toFixed(1),
+      maxLoad: +this.maxLoad.toFixed(1),
+      maxThrottle: +this.maxThrottle.toFixed(1),
+      idleTimePct: this.elapsed > 0 ? +((this.idleTime / this.elapsed) * 100).toFixed(1) : 0,
+      dataPoints: this.speedSamples.length,
+    };
+  }
+
+  static saveTrip(summary) {
+    const trips = TripComputer.loadTrips();
+    trips.unshift(summary);
+    if (trips.length > 50) trips.length = 50;
+    try { localStorage.setItem('obd_trips', JSON.stringify(trips)); } catch (e) {}
+  }
+  static loadTrips() {
+    try { return JSON.parse(localStorage.getItem('obd_trips') || '[]'); } catch (e) { return []; }
   }
 }
 
@@ -1239,7 +1321,14 @@ class App {
       { id: 'trip-dist', label: 'Distance', val: '0.0', unit: 'km' },
       { id: 'trip-avg-speed', label: 'Avg Speed', val: '0', unit: 'km/h' },
       { id: 'trip-max-speed', label: 'Max Speed', val: '0', unit: 'km/h' },
+      { id: 'trip-mileage', label: 'Mileage', val: '--', unit: 'km/L' },
+      { id: 'trip-fuel-used', label: 'Fuel Used', val: '--', unit: 'L' },
+      { id: 'trip-fuel-100', label: 'Consumption', val: '--', unit: 'L/100km' },
       { id: 'trip-max-rpm', label: 'Max RPM', val: '0', unit: 'rpm' },
+      { id: 'trip-avg-load', label: 'Avg Load', val: '--', unit: '%' },
+      { id: 'trip-max-load', label: 'Max Load', val: '--', unit: '%' },
+      { id: 'trip-coolant-range', label: 'Coolant Range', val: '--', unit: '' },
+      { id: 'trip-idle-pct', label: 'Idle Time', val: '--', unit: '%' },
       { id: 'trip-samples', label: 'Data Points', val: '0', unit: '' },
     ];
     for (const item of items) {
@@ -1248,6 +1337,7 @@ class App {
       card.innerHTML = `<div class="tc-val" id="${item.id}">${item.val}<span class="tc-unit">${item.unit}</span></div><div class="tc-label">${item.label}</div>`;
       grid.appendChild(card);
     }
+    this._renderTripHistory();
   }
 
   _updateUI(pid, value) {
@@ -1416,14 +1506,18 @@ class App {
           ? `${hours}:${String(mins % 60).padStart(2,'0')}:${String(secs).padStart(2,'0')}`
           : `${String(mins).padStart(2,'0')}:${String(secs).padStart(2,'0')}`;
       }
-      const distEl = $('trip-dist');
-      if (distEl) distEl.innerHTML = `${t.distanceKm.toFixed(1)}<span class="tc-unit">km</span>`;
-      const avgEl = $('trip-avg-speed');
-      if (avgEl) avgEl.innerHTML = `${t.avgSpeed.toFixed(0)}<span class="tc-unit">km/h</span>`;
-      const maxSEl = $('trip-max-speed');
-      if (maxSEl) maxSEl.innerHTML = `${t.maxSpeed}<span class="tc-unit">km/h</span>`;
-      const maxREl = $('trip-max-rpm');
-      if (maxREl) maxREl.innerHTML = `${t.maxRPM}<span class="tc-unit">rpm</span>`;
+      const u = (id, val, unit) => { const el = $(id); if (el) el.innerHTML = `${val}<span class="tc-unit">${unit}</span>`; };
+      u('trip-dist', t.distanceKm.toFixed(1), 'km');
+      u('trip-avg-speed', t.avgSpeed.toFixed(0), 'km/h');
+      u('trip-max-speed', t.maxSpeed, 'km/h');
+      u('trip-max-rpm', t.maxRPM, 'rpm');
+      u('trip-mileage', t.mileageKmL > 0 ? t.mileageKmL.toFixed(1) : '--', 'km/L');
+      u('trip-fuel-used', t.fuelUsedL > 0.001 ? t.fuelUsedL.toFixed(2) : '--', 'L');
+      u('trip-fuel-100', t.fuelPer100km > 0 ? t.fuelPer100km.toFixed(1) : '--', 'L/100km');
+      u('trip-avg-load', t.avgLoadSamples.length ? t.avgLoad.toFixed(1) : '--', '%');
+      u('trip-max-load', t.maxLoad > 0 ? t.maxLoad.toFixed(1) : '--', '%');
+      u('trip-coolant-range', t.maxCoolant > 0 ? `${t.minCoolant}-${t.maxCoolant}` : '--', '\u00b0C');
+      u('trip-idle-pct', elapsed > 5000 ? ((t.idleTime / elapsed) * 100).toFixed(0) : '--', '%');
       const sampEl = $('trip-samples');
       if (sampEl) sampEl.innerHTML = `${t.speedSamples.length}`;
 
@@ -1487,6 +1581,61 @@ class App {
     ctx.textAlign = 'left';
     ctx.fillText('0', 4, h - 4);
     ctx.fillText(maxV + ' km/h', 4, 12);
+  }
+
+  saveTrip() {
+    const t = this.trip;
+    if (t.distanceKm < 0.01 && t.elapsed < 60000) {
+      toast('Drive a bit first before saving', 'warning');
+      return;
+    }
+    const summary = t.toSummary();
+    TripComputer.saveTrip(summary);
+    toast('Trip saved!', 'success');
+    this._renderTripHistory();
+  }
+
+  _renderTripHistory() {
+    const container = $('trip-history');
+    if (!container) return;
+    const trips = TripComputer.loadTrips();
+    if (!trips.length) {
+      container.innerHTML = '<div style="text-align:center;color:var(--text-muted);padding:16px;font-size:13px">No saved trips yet</div>';
+      return;
+    }
+    const fmtDur = (ms) => {
+      const m = Math.floor(ms / 60000); const h = Math.floor(m / 60);
+      return h > 0 ? `${h}h ${m % 60}m` : `${m}m`;
+    };
+    const fmtDate = (iso) => {
+      const d = new Date(iso);
+      return d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: '2-digit' }) + ' ' +
+             d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true });
+    };
+    let html = '<div style="color:var(--accent);font-weight:600;font-size:12px;text-transform:uppercase;letter-spacing:1px;margin-bottom:8px">Trip History</div>';
+    for (const trip of trips.slice(0, 20)) {
+      html += `<div style="background:var(--bg-card);border:1px solid var(--border);border-radius:var(--radius-sm);padding:12px;margin-bottom:8px">
+        <div style="display:flex;justify-content:space-between;margin-bottom:6px">
+          <span style="color:var(--text);font-weight:600;font-size:13px">${fmtDate(trip.date)}</span>
+          <span style="color:var(--accent);font-family:var(--mono);font-size:13px">${trip.distanceKm} km</span>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:4px;font-size:11px;color:var(--text-secondary)">
+          <span>${fmtDur(trip.durationMs)}</span>
+          <span>Avg ${trip.avgSpeedKmh} km/h</span>
+          <span>Max ${trip.maxSpeedKmh} km/h</span>
+          <span>${trip.mileageKmL > 0 ? trip.mileageKmL + ' km/L' : '--'}</span>
+          <span>${trip.fuelUsedL > 0 ? trip.fuelUsedL + ' L used' : '--'}</span>
+          <span>Max ${trip.maxRPM} rpm</span>
+          <span>Load ${trip.avgLoad}%</span>
+          <span>Idle ${trip.idleTimePct}%</span>
+          <span>${trip.dataPoints} pts</span>
+        </div>
+      </div>`;
+    }
+    if (trips.length > 0) {
+      html += `<button class="btn btn-ghost btn-sm" style="width:100%;margin-top:4px" onclick="if(confirm('Delete all saved trips?')){localStorage.removeItem('obd_trips');app._renderTripHistory();toast('History cleared')}">Clear History</button>`;
+    }
+    container.innerHTML = html;
   }
 
   async scanDTCs() {
