@@ -1031,6 +1031,8 @@ class TripComputer {
     this.movingTime = 0;
     this.lastUpdateTime = null;
     this.maxThrottle = 0;
+    this.lastRPM = 0;
+    this._hasMAF = false;
   }
 
   update(pid, value) {
@@ -1058,17 +1060,7 @@ class TripComputer {
       this.rpmHistory.push({ t: now, v: value });
       if (this.rpmHistory.length > 600) this.rpmHistory.shift();
     }
-    if (pid === '10' && value > 0) {
-      this._hasMAF = true;
-      if (this.lastFuelTime) {
-        const dtSec = (now - this.lastFuelTime) / 1000;
-        const fuelGPerSec = value;
-        const fuelLPerSec = fuelGPerSec / 750;
-        this.fuelUsedL += fuelLPerSec * dtSec;
-      }
-      this.lastFuelTime = now;
-    }
-    if (pid === '04' && !this._hasMAF && this.lastRPM > 0) {
+    if (pid === '04' && this.lastRPM > 0) {
       const rpm = this.lastRPM;
       const loadPct = value / 100;
       const displacementL = 1.197;
