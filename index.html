@@ -1,0 +1,1498 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>OBD-II Live Dashboard</title>
+<meta name="claude:search" content="Real-time OBD-II car diagnostic dashboard using Web Bluetooth. Connects to ELM327 BLE adapters, shows live engine data with gauges and charts, reads trouble codes, includes trip computer. Dark automotive theme for phone use while driving.">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#07071a">
+<link rel="manifest" href='data:application/json,{"name":"OBD-II Dashboard","short_name":"OBD","start_url":".","display":"standalone","background_color":"%2307071a","theme_color":"%2307071a"}'>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+/* -- tokens -- */
+:root {
+  /* dark automotive palette — single theme by choice */
+  color-scheme: dark;
+  --bg-deep: #07071a;
+  --bg-surface: #0e0e28;
+  --bg-card: #131338;
+  --bg-card-hover: #191950;
+  --border: #1e1e55;
+  --accent: #00e5ff;
+  --accent-dim: #00e5ff33;
+  --success: #00e676;
+  --warning: #ffab00;
+  --danger: #ff1744;
+  --text: #f0f0ff;
+  --text-secondary: #8080bb;
+  --text-muted: #4a4a80;
+  --mono: 'JetBrains Mono', ui-monospace, monospace;
+  --sans: 'Inter', system-ui, -apple-system, sans-serif;
+  --radius: 14px;
+  --radius-sm: 8px;
+  /* layout: single-column mobile-first, bottom nav, tabbed views */
+}
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;overflow:hidden}
+body{
+  font-family:var(--sans);color:var(--text);background:var(--bg-deep);
+  -webkit-tap-highlight-color:transparent;user-select:none;
+  display:flex;flex-direction:column;
+  padding:env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+}
+
+/* -- connect screen -- */
+#connect-screen{
+  position:fixed;inset:0;z-index:100;
+  background:var(--bg-deep);
+  display:flex;flex-direction:column;align-items:center;justify-content:center;
+  gap:24px;padding:32px;text-align:center;
+  transition:opacity .4s,visibility .4s;
+}
+#connect-screen.hidden{opacity:0;visibility:hidden;pointer-events:none}
+#connect-screen h1{font-size:1.5rem;font-weight:700;letter-spacing:-.02em}
+#connect-screen p{color:var(--text-secondary);font-size:.875rem;max-width:280px;line-height:1.5}
+.bt-icon{width:72px;height:72px;color:var(--accent);opacity:.8}
+.btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:8px;
+  border:none;border-radius:var(--radius);cursor:pointer;
+  font:600 .9375rem/1 var(--sans);padding:14px 32px;
+  transition:background .2s,transform .1s;
+}
+.btn:active{transform:scale(.96)}
+.btn-primary{background:var(--accent);color:#000}
+.btn-primary:hover{background:#33eaff}
+.btn-ghost{background:transparent;color:var(--text-secondary);border:1px solid var(--border)}
+.btn-ghost:hover{border-color:var(--text-secondary)}
+.btn-danger{background:var(--danger);color:#fff}
+.btn-sm{padding:8px 16px;font-size:.8125rem;border-radius:var(--radius-sm)}
+
+/* -- status bar -- */
+#status-bar{
+  display:flex;align-items:center;gap:8px;
+  padding:10px 16px;background:var(--bg-surface);
+  border-bottom:1px solid var(--border);flex-shrink:0;
+  font-size:.75rem;
+}
+.status-dot{width:8px;height:8px;border-radius:50%;flex-shrink:0;background:var(--text-muted)}
+.status-dot.connected{background:var(--success);box-shadow:0 0 6px var(--success)}
+.status-dot.connecting{background:var(--warning);animation:pulse 1s infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.3}}
+.status-text{flex:1;color:var(--text-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.status-pill{
+  padding:3px 8px;border-radius:10px;font-size:.6875rem;font-weight:600;
+  background:var(--accent-dim);color:var(--accent);white-space:nowrap;
+}
+#btn-disconnect{
+  padding:4px 10px;border-radius:6px;font-size:.6875rem;font-weight:600;
+  background:var(--danger);color:#fff;border:none;cursor:pointer;
+}
+
+/* -- main content area -- */
+#content{flex:1;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch}
+.view{display:none;padding:16px;padding-bottom:80px;animation:fadeIn .25s}
+.view.active{display:block}
+@keyframes fadeIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+
+/* -- gauges -- */
+.gauges-row{display:flex;gap:12px;margin-bottom:16px}
+.gauge-wrap{flex:1;min-width:0}
+.gauge-container{
+  position:relative;background:var(--bg-card);border-radius:var(--radius);
+  padding:12px 8px 8px;border:1px solid var(--border);text-align:center;
+}
+.gauge-svg{width:100%;max-width:200px;display:block;margin:0 auto}
+.gauge-bg{fill:none;stroke:var(--bg-surface);stroke-linecap:round}
+.gauge-fill{fill:none;stroke-linecap:round;transition:stroke-dashoffset .6s cubic-bezier(.4,0,.2,1),stroke .3s}
+.gauge-ticks{fill:none;stroke:var(--text-muted);stroke-width:1}
+.gauge-value{
+  fill:var(--text);font-family:var(--mono);font-weight:700;text-anchor:middle;
+  font-variant-numeric:tabular-nums;
+}
+.gauge-unit{fill:var(--text-secondary);font-family:var(--sans);font-size:11px;text-anchor:middle}
+.gauge-label{fill:var(--text-secondary);font-family:var(--sans);font-weight:600;font-size:10px;text-anchor:middle;text-transform:uppercase;letter-spacing:.06em}
+.gauge-minmax{fill:var(--text-muted);font-family:var(--mono);font-size:9px}
+
+/* -- secondary gauges (mini) -- */
+.mini-gauges{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:16px}
+.mini-gauge{
+  background:var(--bg-card);border-radius:var(--radius-sm);
+  padding:10px 6px 6px;text-align:center;border:1px solid var(--border);
+}
+.mini-gauge .mg-val{font:700 1.25rem var(--mono);font-variant-numeric:tabular-nums;color:var(--text)}
+.mini-gauge .mg-unit{font-size:.6875rem;color:var(--text-muted);margin-left:2px}
+.mini-gauge .mg-label{font-size:.625rem;color:var(--text-secondary);text-transform:uppercase;letter-spacing:.04em;margin-top:4px}
+
+/* -- metric cards -- */
+.section-label{
+  font-size:.6875rem;font-weight:600;text-transform:uppercase;letter-spacing:.08em;
+  color:var(--text-muted);margin:16px 0 8px;padding-left:4px;
+}
+.metrics-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:8px}
+@media(max-width:380px){.metrics-grid{grid-template-columns:repeat(2,1fr)}}
+.metric-card{
+  background:var(--bg-card);border-radius:var(--radius-sm);padding:10px;
+  border:1px solid var(--border);display:flex;flex-direction:column;gap:4px;
+  min-width:0;
+}
+.metric-card .mc-label{font-size:.625rem;color:var(--text-secondary);text-transform:uppercase;letter-spacing:.04em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.metric-card .mc-row{display:flex;align-items:baseline;gap:3px}
+.metric-card .mc-val{font:600 1.1rem var(--mono);font-variant-numeric:tabular-nums;color:var(--text)}
+.metric-card .mc-unit{font-size:.6875rem;color:var(--text-muted)}
+.metric-card canvas{width:100%;height:20px;border-radius:3px;margin-top:2px}
+
+/* -- diagnostics view -- */
+.dtc-header{
+  display:flex;align-items:center;gap:12px;margin-bottom:16px;
+  padding:16px;background:var(--bg-card);border-radius:var(--radius);border:1px solid var(--border);
+}
+.mil-indicator{
+  width:48px;height:48px;border-radius:50%;display:flex;align-items:center;justify-content:center;
+  font-size:1.5rem;flex-shrink:0;
+}
+.mil-off{background:#0a2a0a;border:2px solid var(--success)}
+.mil-on{background:#2a0a0a;border:2px solid var(--danger);animation:pulse 1.5s infinite}
+.dtc-info{flex:1}
+.dtc-info h3{font-size:.875rem;font-weight:600}
+.dtc-info p{font-size:.75rem;color:var(--text-secondary);margin-top:2px}
+.dtc-actions{display:flex;gap:8px;margin-bottom:16px}
+.dtc-list{display:flex;flex-direction:column;gap:8px}
+.dtc-item{
+  background:var(--bg-card);border-radius:var(--radius-sm);padding:12px;
+  border:1px solid var(--border);border-left:3px solid var(--warning);
+}
+.dtc-item.pending{border-left-color:var(--text-muted)}
+.dtc-item .dtc-code{font:700 .875rem var(--mono);color:var(--warning)}
+.dtc-item.pending .dtc-code{color:var(--text-muted)}
+.dtc-item .dtc-desc{font-size:.8125rem;color:var(--text-secondary);margin-top:4px}
+.dtc-empty{text-align:center;padding:32px;color:var(--text-muted);font-size:.875rem}
+
+/* -- trip view -- */
+.trip-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;margin-bottom:16px}
+.trip-card{
+  background:var(--bg-card);border-radius:var(--radius);padding:16px;
+  border:1px solid var(--border);
+}
+.trip-card .tc-val{font:700 1.75rem var(--mono);font-variant-numeric:tabular-nums;color:var(--text)}
+.trip-card .tc-unit{font-size:.75rem;color:var(--text-muted);margin-left:4px}
+.trip-card .tc-label{font-size:.6875rem;color:var(--text-secondary);text-transform:uppercase;letter-spacing:.04em;margin-top:6px}
+.trip-card.wide{grid-column:span 2}
+#trip-chart-wrap{
+  background:var(--bg-card);border-radius:var(--radius);padding:12px;
+  border:1px solid var(--border);margin-bottom:16px;
+}
+#trip-chart-wrap canvas{width:100%;height:120px;border-radius:var(--radius-sm)}
+.trip-controls{display:flex;gap:8px}
+
+/* -- info view -- */
+.info-section{
+  background:var(--bg-card);border-radius:var(--radius);padding:16px;
+  border:1px solid var(--border);margin-bottom:12px;
+}
+.info-section h3{font-size:.8125rem;font-weight:600;margin-bottom:12px;color:var(--accent)}
+.info-row{display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--border)}
+.info-row:last-child{border-bottom:none}
+.info-row .ir-label{font-size:.8125rem;color:var(--text-secondary)}
+.info-row .ir-value{font:500 .8125rem var(--mono);font-variant-numeric:tabular-nums;color:var(--text);text-align:right;word-break:break-all}
+
+/* -- bottom nav -- */
+#nav{
+  display:flex;background:var(--bg-surface);border-top:1px solid var(--border);flex-shrink:0;
+  padding-bottom:env(safe-area-inset-bottom);
+}
+.nav-item{
+  flex:1;display:flex;flex-direction:column;align-items:center;gap:3px;
+  padding:10px 4px 8px;cursor:pointer;color:var(--text-muted);
+  font-size:.625rem;font-weight:600;text-transform:uppercase;letter-spacing:.04em;
+  transition:color .2s;border:none;background:none;
+}
+.nav-item.active{color:var(--accent)}
+.nav-item svg{width:20px;height:20px}
+
+/* -- toast -- */
+#toasts{position:fixed;top:12px;left:12px;right:12px;z-index:200;display:flex;flex-direction:column;gap:8px;pointer-events:none}
+.toast{
+  padding:10px 16px;border-radius:var(--radius-sm);font-size:.8125rem;
+  background:var(--bg-card);border:1px solid var(--border);
+  color:var(--text);pointer-events:auto;
+  animation:slideIn .3s;
+}
+.toast.error{border-color:var(--danger);color:var(--danger)}
+.toast.success{border-color:var(--success);color:var(--success)}
+@keyframes slideIn{from{opacity:0;transform:translateY(-12px)}to{opacity:1;transform:none}}
+
+/* -- init overlay -- */
+#init-overlay{
+  position:fixed;inset:0;z-index:90;background:var(--bg-deep);
+  display:none;flex-direction:column;align-items:center;justify-content:center;
+  gap:16px;padding:32px;text-align:center;
+}
+#init-overlay.show{display:flex}
+#init-overlay h2{font-size:1.125rem;font-weight:600}
+#init-log{
+  width:100%;max-width:320px;text-align:left;font:400 .75rem var(--mono);
+  color:var(--text-secondary);line-height:1.6;max-height:200px;overflow-y:auto;
+}
+#init-log .ok{color:var(--success)}
+#init-log .err{color:var(--danger)}
+.spinner{
+  width:32px;height:32px;border:3px solid var(--border);border-top-color:var(--accent);
+  border-radius:50%;animation:spin .8s linear infinite;
+}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+/* -- confirm dialog -- */
+#confirm-dialog{
+  position:fixed;inset:0;z-index:300;background:#000a;
+  display:none;align-items:center;justify-content:center;padding:24px;
+}
+#confirm-dialog.show{display:flex}
+.confirm-box{
+  background:var(--bg-surface);border:1px solid var(--border);border-radius:var(--radius);
+  padding:24px;max-width:320px;width:100%;text-align:center;
+}
+.confirm-box h3{font-size:1rem;margin-bottom:8px}
+.confirm-box p{font-size:.8125rem;color:var(--text-secondary);margin-bottom:20px;line-height:1.5}
+.confirm-box .btns{display:flex;gap:10px;justify-content:center}
+
+/* -- scrollbar -- */
+::-webkit-scrollbar{width:4px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:var(--border);border-radius:2px}
+</style>
+</head>
+<body>
+
+<!-- Connect Screen -->
+<div id="connect-screen">
+  <svg class="bt-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M6.5 6.5l11 11L12 23V1l5.5 5.5-11 11"/>
+  </svg>
+  <h1>OBD-II Dashboard</h1>
+  <p>Connect to your car's Bluetooth OBD-II adapter to see real-time engine data, diagnostics and more</p>
+  <button class="btn btn-primary" id="btn-connect" onclick="app.connect(false)">Connect to OBD</button>
+  <button class="btn btn-ghost btn-sm" onclick="app.connect(true)" style="margin-top:4px">Scan All Devices</button>
+  <p style="font-size:.6875rem;color:var(--text-muted);margin-top:8px">Requires Chrome on Android or desktop</p>
+</div>
+
+<!-- Init Overlay -->
+<div id="init-overlay">
+  <div class="spinner"></div>
+  <h2>Initializing adapter...</h2>
+  <div id="init-log"></div>
+</div>
+
+<!-- Confirm Dialog -->
+<div id="confirm-dialog">
+  <div class="confirm-box">
+    <h3 id="confirm-title">Confirm</h3>
+    <p id="confirm-msg"></p>
+    <div class="btns">
+      <button class="btn btn-ghost btn-sm" onclick="app.confirmResolve(false);closeConfirm()">Cancel</button>
+      <button class="btn btn-danger btn-sm" id="confirm-ok" onclick="app.confirmResolve(true);closeConfirm()">Confirm</button>
+    </div>
+  </div>
+</div>
+
+<!-- App Shell -->
+<div id="app" style="display:none;flex-direction:column;flex:1;overflow:hidden">
+  <header id="status-bar">
+    <div class="status-dot" id="conn-dot"></div>
+    <span class="status-text" id="conn-text">Disconnected</span>
+    <span class="status-pill" id="proto-pill" style="display:none"></span>
+    <span class="status-pill" id="pid-pill" style="display:none"></span>
+    <button id="btn-disconnect" style="display:none" onclick="app.disconnect()">End</button>
+  </header>
+
+  <main id="content">
+    <!-- Dashboard View -->
+    <section id="view-dashboard" class="view active">
+      <div class="gauges-row" id="primary-gauges"></div>
+      <div class="mini-gauges" id="secondary-gauges"></div>
+      <div id="metric-sections"></div>
+    </section>
+
+    <!-- Diagnostics View -->
+    <section id="view-diag" class="view">
+      <div class="dtc-header">
+        <div class="mil-indicator mil-off" id="mil-icon">
+          <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z"/></svg>
+        </div>
+        <div class="dtc-info">
+          <h3 id="mil-title">No Fault Codes</h3>
+          <p id="mil-subtitle">Engine light off</p>
+        </div>
+      </div>
+      <div class="dtc-actions">
+        <button class="btn btn-primary btn-sm" onclick="app.scanDTCs()">Scan Codes</button>
+        <button class="btn btn-ghost btn-sm" onclick="app.clearDTCs()">Clear Codes</button>
+      </div>
+      <div class="dtc-list" id="dtc-list">
+        <div class="dtc-empty">Tap "Scan Codes" to read diagnostic trouble codes from your car's ECU</div>
+      </div>
+    </section>
+
+    <!-- Trip View -->
+    <section id="view-trip" class="view">
+      <div class="trip-grid" id="trip-grid"></div>
+      <div id="trip-chart-wrap"><canvas id="trip-chart"></canvas></div>
+      <div class="trip-controls">
+        <button class="btn btn-primary btn-sm" onclick="app.trip.reset()">Reset Trip</button>
+        <button class="btn btn-ghost btn-sm" onclick="app.exportCSV()">Export CSV</button>
+      </div>
+    </section>
+
+    <!-- Info View -->
+    <section id="view-info" class="view">
+      <div class="info-section" id="vehicle-info">
+        <h3>Vehicle</h3>
+        <div id="vehicle-rows"></div>
+      </div>
+      <div class="info-section" id="adapter-info">
+        <h3>Adapter</h3>
+        <div id="adapter-rows"></div>
+      </div>
+      <div class="info-section">
+        <h3>Supported PIDs</h3>
+        <div id="pid-list" style="font:.75rem var(--mono);color:var(--text-secondary);line-height:1.8;word-break:break-all"></div>
+      </div>
+      <div style="text-align:center;margin-top:16px">
+        <button class="btn btn-ghost btn-sm" onclick="app.disconnect()">Disconnect</button>
+      </div>
+    </section>
+  </main>
+
+  <nav id="nav">
+    <button class="nav-item active" data-view="view-dashboard" onclick="switchView(this)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2a10 10 0 100 20 10 10 0 000-20z"/><path d="M12 6v6l4 2"/></svg>
+      Live
+    </button>
+    <button class="nav-item" data-view="view-diag" onclick="switchView(this)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+      Diag
+    </button>
+    <button class="nav-item" data-view="view-trip" onclick="switchView(this)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
+      Trip
+    </button>
+    <button class="nav-item" data-view="view-info" onclick="switchView(this)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 010 2.83 2 2 0 01-2.83 0l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83-2.83l.06-.06A1.65 1.65 0 004.68 15a1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 112.83-2.83l.06.06A1.65 1.65 0 009 4.68a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z"/></svg>
+      Info
+    </button>
+  </nav>
+</div>
+
+<!-- Toast Container -->
+<div id="toasts"></div>
+
+<script>
+// ═══════════════════════════════════════════════════════════
+//  CONFIGURATION
+// ═══════════════════════════════════════════════════════════
+
+const BLE_SERVICES = [0xFFF0, 0xFFE0];
+const BLE_SERVICES_STR = ['e7810a71-73ae-499d-8c15-faa9aef0c3f2'];
+const BLE_FILTERS = [
+  { services: [0xFFF0] },
+  { services: [0xFFE0] },
+  { namePrefix: 'OBD' },
+  { namePrefix: 'ELM' },
+  { namePrefix: 'V-LINK' },
+  { namePrefix: 'VEEPEAK' },
+  { namePrefix: 'IOS-V' },
+];
+
+const SERVICE_CHAR_MAP = [
+  { svc: 0xFFF0, write: 0xFFF2, notify: 0xFFF1 },
+  { svc: 0xFFE0, write: 0xFFE1, notify: 0xFFE1 },
+  { svc: 'e7810a71-73ae-499d-8c15-faa9aef0c3f2', write: 'e7810a71-73ae-499d-8c15-faa9aef0c3f2', notify: 'e7810a71-73ae-499d-8c15-faa9aef0c3f2' },
+];
+
+const PROTOCOLS = [
+  { id: '6', name: 'ISO 15765-4 CAN 11-bit 500k' },
+  { id: '7', name: 'ISO 15765-4 CAN 29-bit 500k' },
+  { id: '8', name: 'ISO 15765-4 CAN 11-bit 250k' },
+  { id: '9', name: 'ISO 15765-4 CAN 29-bit 250k' },
+  { id: '0', name: 'Auto' },
+];
+
+const PID_DEFS = {
+  '04': { name: 'Engine Load', unit: '%', cat: 'engine', bytes: 1, decode: (a) => +(a * 100 / 255).toFixed(1), max: 100 },
+  '05': { name: 'Coolant Temp', unit: '\u00b0C', cat: 'engine', bytes: 1, decode: (a) => a - 40, max: 130, zones: [[-40,.3,'#00e5ff'],[.3,.7,'#00e676'],[.7,1,'#ff1744']] },
+  '06': { name: 'Short Fuel Trim', unit: '%', cat: 'fuel', bytes: 1, decode: (a) => +((a - 128) * 100 / 128).toFixed(1), max: 100, min: -100 },
+  '07': { name: 'Long Fuel Trim', unit: '%', cat: 'fuel', bytes: 1, decode: (a) => +((a - 128) * 100 / 128).toFixed(1), max: 100, min: -100 },
+  '0B': { name: 'Intake Pressure', unit: 'kPa', cat: 'engine', bytes: 1, decode: (a) => a, max: 255 },
+  '0C': { name: 'RPM', unit: 'rpm', cat: 'engine', bytes: 2, decode: (a, b) => +((a * 256 + b) / 4).toFixed(0), max: 8000 },
+  '0D': { name: 'Speed', unit: 'km/h', cat: 'engine', bytes: 1, decode: (a) => a, max: 220 },
+  '0E': { name: 'Timing Advance', unit: '\u00b0', cat: 'engine', bytes: 1, decode: (a) => +(a / 2 - 64).toFixed(1), max: 64, min: -64 },
+  '0F': { name: 'Intake Air Temp', unit: '\u00b0C', cat: 'engine', bytes: 1, decode: (a) => a - 40, max: 100 },
+  '10': { name: 'MAF Rate', unit: 'g/s', cat: 'engine', bytes: 2, decode: (a, b) => +((a * 256 + b) / 100).toFixed(2), max: 650 },
+  '11': { name: 'Throttle', unit: '%', cat: 'engine', bytes: 1, decode: (a) => +(a * 100 / 255).toFixed(1), max: 100 },
+  '1C': { name: 'OBD Standard', unit: '', cat: 'info', bytes: 1, decode: (a) => a, max: 255 },
+  '1F': { name: 'Run Time', unit: 's', cat: 'info', bytes: 2, decode: (a, b) => a * 256 + b, max: 65535 },
+  '21': { name: 'Dist w/ MIL', unit: 'km', cat: 'diag', bytes: 2, decode: (a, b) => a * 256 + b, max: 65535 },
+  '2F': { name: 'Fuel Level', unit: '%', cat: 'fuel', bytes: 1, decode: (a) => +(a * 100 / 255).toFixed(1), max: 100, zones: [[0,.2,'#ff1744'],[.2,.5,'#ffab00'],[.5,1,'#00e676']] },
+  '31': { name: 'Dist Since Clear', unit: 'km', cat: 'diag', bytes: 2, decode: (a, b) => a * 256 + b, max: 65535 },
+  '33': { name: 'Baro Pressure', unit: 'kPa', cat: 'engine', bytes: 1, decode: (a) => a, max: 255 },
+  '42': { name: 'Battery', unit: 'V', cat: 'electrical', bytes: 2, decode: (a, b) => +((a * 256 + b) / 1000).toFixed(1), max: 20 },
+  '43': { name: 'Abs Load', unit: '%', cat: 'engine', bytes: 2, decode: (a, b) => +((a * 256 + b) * 100 / 255).toFixed(1), max: 25700 },
+  '44': { name: 'Equiv Ratio', unit: '\u03bb', cat: 'fuel', bytes: 2, decode: (a, b) => +((a * 256 + b) / 32768).toFixed(3), max: 2 },
+  '45': { name: 'Rel Throttle', unit: '%', cat: 'engine', bytes: 1, decode: (a) => +(a * 100 / 255).toFixed(1), max: 100 },
+  '46': { name: 'Ambient Temp', unit: '\u00b0C', cat: 'engine', bytes: 1, decode: (a) => a - 40, max: 65 },
+  '47': { name: 'Abs Throttle B', unit: '%', cat: 'engine', bytes: 1, decode: (a) => +(a * 100 / 255).toFixed(1), max: 100 },
+  '49': { name: 'Accel Pedal D', unit: '%', cat: 'engine', bytes: 1, decode: (a) => +(a * 100 / 255).toFixed(1), max: 100 },
+  '4A': { name: 'Accel Pedal E', unit: '%', cat: 'engine', bytes: 1, decode: (a) => +(a * 100 / 255).toFixed(1), max: 100 },
+  '51': { name: 'Fuel Type', unit: '', cat: 'info', bytes: 1, decode: (a) => a, max: 255 },
+  '5C': { name: 'Oil Temp', unit: '\u00b0C', cat: 'engine', bytes: 1, decode: (a) => a - 40, max: 210 },
+};
+
+const FUEL_TYPES = {0:'N/A',1:'Gasoline',2:'Methanol',3:'Ethanol',4:'Diesel',5:'LPG',6:'CNG',7:'Propane',8:'Electric',9:'Bi-Fuel (Gas)',10:'Bi-Fuel (Meth)',11:'Bi-Fuel (Eth)',12:'Bi-Fuel (LPG)',13:'Bi-Fuel (CNG)',14:'Bi-Fuel (Prop)',15:'Bi-Fuel (Elec)',16:'PHEV (Gas)',17:'PHEV (Eth)',18:'Hybrid (Gas)',23:'Hydrogen'};
+const OBD_STANDARDS = {1:'OBD-II (CARB)',2:'OBD (EPA)',3:'OBD + OBD-II',4:'OBD-I',6:'EOBD',7:'EOBD + OBD-II',8:'EOBD + OBD',9:'EOBD + OBD + OBD-II',11:'JOBD',13:'JOBD + OBD-II',17:'EMD',19:'EMD+',26:'OBD-II (India)',28:'OBD-II (Brazil)'};
+
+const DTC_CODES = {
+  'P0010':'Camshaft Position Actuator Circuit (Bank 1)','P0011':'Camshaft Position Timing Over-Advanced (Bank 1)','P0012':'Camshaft Position Timing Over-Retarded (Bank 1)',
+  'P0100':'MAF Circuit','P0101':'MAF Range/Performance','P0102':'MAF Circuit Low','P0103':'MAF Circuit High',
+  'P0106':'MAP Range/Performance','P0107':'MAP Circuit Low','P0108':'MAP Circuit High',
+  'P0110':'Intake Air Temp Circuit','P0112':'IAT Circuit Low','P0113':'IAT Circuit High',
+  'P0115':'Coolant Temp Circuit','P0116':'Coolant Temp Range/Performance','P0117':'Coolant Temp Circuit Low','P0118':'Coolant Temp Circuit High',
+  'P0120':'TPS Circuit','P0121':'TPS Range/Performance','P0122':'TPS Circuit Low','P0123':'TPS Circuit High',
+  'P0125':'Insufficient Coolant Temp for Closed Loop','P0128':'Thermostat Below Regulating Temp',
+  'P0130':'O2 Sensor Circuit (B1S1)','P0131':'O2 Low Voltage (B1S1)','P0132':'O2 High Voltage (B1S1)',
+  'P0133':'O2 Slow Response (B1S1)','P0134':'O2 No Activity (B1S1)','P0135':'O2 Heater Circuit (B1S1)',
+  'P0136':'O2 Sensor Circuit (B1S2)','P0137':'O2 Low Voltage (B1S2)','P0138':'O2 High Voltage (B1S2)',
+  'P0171':'System Too Lean (Bank 1)','P0172':'System Too Rich (Bank 1)','P0174':'System Too Lean (Bank 2)','P0175':'System Too Rich (Bank 2)',
+  'P0217':'Engine Overtemp','P0219':'Engine Overspeed',
+  'P0300':'Random/Multiple Misfire','P0301':'Cyl 1 Misfire','P0302':'Cyl 2 Misfire','P0303':'Cyl 3 Misfire','P0304':'Cyl 4 Misfire',
+  'P0305':'Cyl 5 Misfire','P0306':'Cyl 6 Misfire','P0307':'Cyl 7 Misfire','P0308':'Cyl 8 Misfire',
+  'P0325':'Knock Sensor 1 (Bank 1)','P0330':'Knock Sensor 2 (Bank 2)','P0335':'CKP Sensor Circuit','P0340':'CMP Sensor Circuit',
+  'P0401':'EGR Flow Insufficient','P0402':'EGR Flow Excessive','P0420':'Catalyst Below Threshold (Bank 1)','P0430':'Catalyst Below Threshold (Bank 2)',
+  'P0440':'EVAP System','P0441':'EVAP Purge Flow Fault','P0442':'EVAP Small Leak','P0443':'EVAP Purge Valve Circuit',
+  'P0446':'EVAP Vent Circuit','P0455':'EVAP Large Leak','P0456':'EVAP Very Small Leak',
+  'P0500':'Vehicle Speed Sensor','P0505':'Idle Air Control','P0507':'Idle RPM Higher Than Expected',
+  'P0520':'Oil Pressure Sensor Circuit','P0562':'System Voltage Low','P0563':'System Voltage High',
+  'P0600':'Serial Comm Link','P0601':'PCM Memory Checksum','P0700':'Transmission Control System',
+  'P0715':'Input Speed Sensor','P0720':'Output Speed Sensor','P0730':'Incorrect Gear Ratio',
+};
+
+const DTC_CATEGORIES = {
+  '0':'Fuel/Air Metering','1':'Fuel/Air Metering','2':'Fuel/Air (Injector)','3':'Ignition/Misfire',
+  '4':'Emissions Controls','5':'Speed/Idle/Aux','6':'Computer/Output','7':'Transmission',
+  '8':'Transmission','9':'SAE Reserved','A':'Hybrid/EV','B':'SAE Reserved','C':'SAE Reserved',
+};
+
+const GAUGE_CONFIGS = [
+  { pid: '0C', label: 'RPM', min: 0, max: 8000, unit: 'rpm', decimals: 0, size: 'lg',
+    zones: [[0,.65,'#00e676'],[.65,.85,'#ffab00'],[.85,1,'#ff1744']] },
+  { pid: '0D', label: 'SPEED', min: 0, max: 220, unit: 'km/h', decimals: 0, size: 'lg',
+    zones: [[0,.5,'#00e5ff'],[.5,.8,'#00e676'],[.8,1,'#ffab00']] },
+];
+
+const MINI_GAUGE_CONFIGS = [
+  { pid: '05', label: 'COOLANT', unit: '\u00b0C' },
+  { pid: '04', label: 'LOAD', unit: '%' },
+  { pid: '11', label: 'THROT', unit: '%' },
+  { pid: '2F', label: 'FUEL', unit: '%' },
+];
+
+const FAST_PIDS = ['0C','0D','11','04','49'];
+const MED_PIDS = ['05','06','07','0B','0E','0F','10','45'];
+const SLOW_PIDS = ['2F','33','42','46','5C','1F'];
+
+// ═══════════════════════════════════════════════════════════
+//  HELPERS
+// ═══════════════════════════════════════════════════════════
+
+function $(id) { return document.getElementById(id); }
+function toast(msg, type = '') {
+  const el = document.createElement('div');
+  el.className = 'toast ' + type;
+  el.textContent = msg;
+  $('toasts').appendChild(el);
+  setTimeout(() => el.remove(), 3500);
+}
+function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+function closeConfirm() { $('confirm-dialog').classList.remove('show'); }
+
+function switchView(btn) {
+  document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
+  document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
+  btn.classList.add('active');
+  $(btn.dataset.view).classList.add('active');
+}
+
+function polarToCartesian(cx, cy, r, angleDeg) {
+  const rad = (angleDeg - 90) * Math.PI / 180;
+  return { x: cx + r * Math.cos(rad), y: cy + r * Math.sin(rad) };
+}
+
+function arcPath(cx, cy, r, startAngle, endAngle) {
+  if (Math.abs(endAngle - startAngle) < 0.5) return '';
+  const s = polarToCartesian(cx, cy, r, startAngle);
+  const e = polarToCartesian(cx, cy, r, endAngle);
+  const sweep = ((endAngle - startAngle) % 360 + 360) % 360;
+  const large = sweep > 180 ? 1 : 0;
+  return `M ${s.x.toFixed(2)} ${s.y.toFixed(2)} A ${r} ${r} 0 ${large} 1 ${e.x.toFixed(2)} ${e.y.toFixed(2)}`;
+}
+
+function decodeDTC(raw) {
+  const firstChar = { '0':'P0','1':'P1','2':'P2','3':'P3','4':'C0','5':'C1','6':'C2','7':'C3','8':'B0','9':'B1','A':'B2','B':'B3','C':'U0','D':'U1','E':'U2','F':'U3' };
+  if (raw.length < 4) return null;
+  const prefix = firstChar[raw[0]] || 'P0';
+  const code = prefix + raw.substring(1);
+  const desc = DTC_CODES[code] || categoryDesc(code);
+  return { code, desc };
+}
+
+function categoryDesc(code) {
+  const type = code[0] === 'P' ? 'Powertrain' : code[0] === 'C' ? 'Chassis' : code[0] === 'B' ? 'Body' : 'Network';
+  const cat = DTC_CATEGORIES[code[2]] || 'General';
+  const mfr = code[1] !== '0' ? ' (Manufacturer)' : '';
+  return `${type} - ${cat}${mfr}`;
+}
+
+// ═══════════════════════════════════════════════════════════
+//  BLE + ELM327 CONNECTION
+// ═══════════════════════════════════════════════════════════
+
+class OBDConnection {
+  constructor() {
+    this.device = null;
+    this.server = null;
+    this.writeChar = null;
+    this.notifyChar = null;
+    this.buffer = '';
+    this.resolver = null;
+    this.connected = false;
+    this.protocol = '';
+    this.onDisconnect = null;
+  }
+
+  async connect(scanAll = false) {
+    const opts = scanAll
+      ? { acceptAllDevices: true, optionalServices: [...BLE_SERVICES, ...BLE_SERVICES_STR] }
+      : { filters: BLE_FILTERS, optionalServices: [...BLE_SERVICES, ...BLE_SERVICES_STR] };
+
+    this.device = await navigator.bluetooth.requestDevice(opts);
+    this.device.addEventListener('gattserverdisconnected', () => this._onDisconnect());
+    this.server = await this.device.gatt.connect();
+
+    let found = false;
+    for (const map of SERVICE_CHAR_MAP) {
+      try {
+        const svc = await this.server.getPrimaryService(map.svc);
+        if (map.write === map.notify) {
+          const chars = await svc.getCharacteristics();
+          const writable = chars.find(c => c.properties.write || c.properties.writeWithoutResponse);
+          const notifiable = chars.find(c => c.properties.notify);
+          if (writable && notifiable) {
+            this.writeChar = writable;
+            this.notifyChar = notifiable;
+            found = true;
+            break;
+          }
+        } else {
+          this.writeChar = await svc.getCharacteristic(map.write);
+          this.notifyChar = await svc.getCharacteristic(map.notify);
+          found = true;
+          break;
+        }
+      } catch (e) { /* try next */ }
+    }
+    if (!found) throw new Error('No compatible UART service found on this device');
+
+    await this.notifyChar.startNotifications();
+    this.notifyChar.addEventListener('characteristicvaluechanged', (e) => this._onNotify(e));
+    this.connected = true;
+  }
+
+  _onNotify(event) {
+    const chunk = new TextDecoder().decode(event.target.value);
+    this.buffer += chunk;
+    if (this.buffer.includes('>')) {
+      const response = this.buffer.substring(0, this.buffer.indexOf('>')).trim();
+      this.buffer = this.buffer.substring(this.buffer.indexOf('>') + 1);
+      if (this.resolver) {
+        const r = this.resolver;
+        this.resolver = null;
+        r(response);
+      }
+    }
+  }
+
+  _onDisconnect() {
+    this.connected = false;
+    if (this.onDisconnect) this.onDisconnect();
+  }
+
+  async send(cmd, timeout = 5000) {
+    if (!this.connected) throw new Error('Not connected');
+    return new Promise((resolve, reject) => {
+      this.buffer = '';
+      this.resolver = resolve;
+      const bytes = new TextEncoder().encode(cmd + '\r');
+      const write = this.writeChar.properties.writeWithoutResponse
+        ? this.writeChar.writeValueWithoutResponse(bytes)
+        : this.writeChar.writeValue(bytes);
+      write.catch(reject);
+      const timer = setTimeout(() => {
+        if (this.resolver === resolve) {
+          this.resolver = null;
+          reject(new Error('Timeout: ' + cmd));
+        }
+      }, timeout);
+      const origResolve = resolve;
+      this.resolver = (val) => { clearTimeout(timer); origResolve(val); };
+    });
+  }
+
+  async init(logFn) {
+    const log = logFn || (() => {});
+
+    log('Resetting adapter...');
+    try { await this.send('ATZ', 6000); } catch (e) { /* some clones timeout on ATZ */ }
+    await sleep(500);
+
+    log('Configuring...');
+    await this.send('ATE0');
+    await sleep(100);
+    await this.send('ATL0');
+    await sleep(100);
+    await this.send('ATS1');
+    await sleep(100);
+    await this.send('ATH0');
+    await sleep(100);
+
+    log('Setting protocol...');
+    for (const proto of PROTOCOLS) {
+      try {
+        await this.send('ATSP' + proto.id);
+        await sleep(200);
+        const test = await this.send('0100', 8000);
+        if (test && !test.includes('ERROR') && !test.includes('UNABLE') && !test.includes('NO DATA') && test.includes('41 00')) {
+          this.protocol = proto.name;
+          log('Protocol: ' + proto.name, true);
+          return;
+        }
+      } catch (e) { /* try next */ }
+    }
+    this.protocol = 'Unknown';
+    log('Protocol detection failed, continuing anyway', false);
+  }
+
+  async queryPID(pid) {
+    try {
+      const resp = await this.send('01' + pid, 3000);
+      return this.parseResponse(resp, pid);
+    } catch (e) {
+      return null;
+    }
+  }
+
+  parseResponse(resp, expectedPID) {
+    if (!resp || resp.includes('NO DATA') || resp.includes('ERROR')) return null;
+    const lines = resp.split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('SEARCHING'));
+    for (const line of lines) {
+      const parts = line.split(' ').filter(Boolean);
+      if (parts.length >= 2 && parts[0] === '41' && parts[1].toUpperCase() === expectedPID.toUpperCase()) {
+        const bytes = parts.slice(2).map(h => parseInt(h, 16));
+        return bytes;
+      }
+    }
+    return null;
+  }
+
+  async getSupportedPIDs() {
+    const supported = new Set();
+    const ranges = ['00', '20', '40', '60', '80', 'A0', 'C0'];
+    for (const range of ranges) {
+      try {
+        const resp = await this.send('01' + range, 5000);
+        const bytes = this.parseResponse(resp, range);
+        if (!bytes || bytes.length < 4) break;
+        const base = parseInt(range, 16);
+        for (let i = 0; i < 4; i++) {
+          for (let bit = 7; bit >= 0; bit--) {
+            if (bytes[i] & (1 << bit)) {
+              const pid = (base + (i * 8) + (7 - bit) + 1).toString(16).toUpperCase().padStart(2, '0');
+              supported.add(pid);
+            }
+          }
+        }
+        const nextRange = (base + 0x20).toString(16).toUpperCase().padStart(2, '0');
+        if (!supported.has(nextRange)) break;
+      } catch (e) { break; }
+    }
+    return supported;
+  }
+
+  async getVIN() {
+    try {
+      const resp = await this.send('0902', 8000);
+      if (!resp || resp.includes('NO DATA')) return null;
+      const all = resp.replace(/[\r\n]/g, ' ').split(' ').filter(Boolean);
+      const idx49 = all.indexOf('49');
+      if (idx49 < 0) return null;
+      const hex = all.slice(idx49 + 3).filter(h => /^[0-9A-Fa-f]{2}$/.test(h));
+      const chars = hex.map(h => {
+        const c = parseInt(h, 16);
+        return (c >= 32 && c < 127) ? String.fromCharCode(c) : '';
+      });
+      return chars.join('').replace(/[^A-Z0-9]/g, '').substring(0, 17) || null;
+    } catch (e) { return null; }
+  }
+
+  async getDTCs() {
+    try {
+      const resp = await this.send('03', 8000);
+      if (!resp || resp.includes('NO DATA')) return [];
+      const all = resp.replace(/[\r\n]/g, ' ').split(' ').filter(Boolean);
+      const dtcs = [];
+      let i = 0;
+      while (i < all.length) {
+        if (all[i] === '43') { i++; continue; }
+        if (i + 1 < all.length && /^[0-9A-Fa-f]{2}$/.test(all[i]) && /^[0-9A-Fa-f]{2}$/.test(all[i + 1])) {
+          const combined = all[i] + all[i + 1];
+          if (combined !== '0000') {
+            const dtc = decodeDTC(combined);
+            if (dtc) dtcs.push(dtc);
+          }
+          i += 2;
+        } else { i++; }
+      }
+      return dtcs;
+    } catch (e) { return []; }
+  }
+
+  async getPendingDTCs() {
+    try {
+      const resp = await this.send('07', 8000);
+      if (!resp || resp.includes('NO DATA')) return [];
+      const all = resp.replace(/[\r\n]/g, ' ').split(' ').filter(Boolean);
+      const dtcs = [];
+      let i = 0;
+      while (i < all.length) {
+        if (all[i] === '47') { i++; continue; }
+        if (i + 1 < all.length && /^[0-9A-Fa-f]{2}$/.test(all[i]) && /^[0-9A-Fa-f]{2}$/.test(all[i + 1])) {
+          const combined = all[i] + all[i + 1];
+          if (combined !== '0000') {
+            const dtc = decodeDTC(combined);
+            if (dtc) { dtc.pending = true; dtcs.push(dtc); }
+          }
+          i += 2;
+        } else { i++; }
+      }
+      return dtcs;
+    } catch (e) { return []; }
+  }
+
+  async clearDTCs() {
+    await this.send('04', 8000);
+  }
+
+  async reconnect() {
+    if (!this.device) return false;
+    try {
+      this.server = await this.device.gatt.connect();
+      for (const map of SERVICE_CHAR_MAP) {
+        try {
+          const svc = await this.server.getPrimaryService(map.svc);
+          if (map.write === map.notify) {
+            const chars = await svc.getCharacteristics();
+            this.writeChar = chars.find(c => c.properties.write || c.properties.writeWithoutResponse);
+            this.notifyChar = chars.find(c => c.properties.notify);
+          } else {
+            this.writeChar = await svc.getCharacteristic(map.write);
+            this.notifyChar = await svc.getCharacteristic(map.notify);
+          }
+          if (this.writeChar && this.notifyChar) break;
+        } catch (e) { /* try next */ }
+      }
+      await this.notifyChar.startNotifications();
+      this.notifyChar.addEventListener('characteristicvaluechanged', (e) => this._onNotify(e));
+      this.connected = true;
+      await this.init();
+      return true;
+    } catch (e) { return false; }
+  }
+
+  disconnect() {
+    this.connected = false;
+    if (this.device && this.device.gatt.connected) {
+      this.device.gatt.disconnect();
+    }
+  }
+}
+
+// ═══════════════════════════════════════════════════════════
+//  DATA STORE
+// ═══════════════════════════════════════════════════════════
+
+class DataStore {
+  constructor() {
+    this.current = {};
+    this.history = {};
+    this.maxHistory = 120;
+    this.listeners = [];
+  }
+
+  set(pid, value) {
+    this.current[pid] = value;
+    if (!this.history[pid]) this.history[pid] = [];
+    this.history[pid].push(value);
+    if (this.history[pid].length > this.maxHistory) this.history[pid].shift();
+    this.listeners.forEach(fn => fn(pid, value));
+  }
+
+  get(pid) { return this.current[pid]; }
+
+  getHistory(pid) { return this.history[pid] || []; }
+
+  onChange(fn) { this.listeners.push(fn); }
+
+  clear() { this.current = {}; this.history = {}; }
+}
+
+// ═══════════════════════════════════════════════════════════
+//  SVG GAUGE
+// ═══════════════════════════════════════════════════════════
+
+class Gauge {
+  constructor(container, config) {
+    this.cfg = {
+      min: 0, max: 100, label: '', unit: '', decimals: 0,
+      startAngle: 225, sweepAngle: 270, radius: 70,
+      cx: 100, cy: 95, strokeWidth: 10,
+      zones: [[0, .6, '#00e676'], [.6, .8, '#ffab00'], [.8, 1, '#ff1744']],
+      ...config
+    };
+    this.value = this.cfg.min;
+    this.el = container;
+    this._build();
+  }
+
+  _build() {
+    const { cx, cy, radius, startAngle, sweepAngle, strokeWidth, label, min, max } = this.cfg;
+    const endAngle = (startAngle + sweepAngle) % 360;
+    const bgPath = arcPath(cx, cy, radius, startAngle, endAngle || 360);
+
+    const ticks = [];
+    for (let i = 0; i <= 8; i++) {
+      const pct = i / 8;
+      const angle = startAngle + sweepAngle * pct;
+      const inner = polarToCartesian(cx, cy, radius - strokeWidth / 2 - 2, angle);
+      const outer = polarToCartesian(cx, cy, radius + strokeWidth / 2 + 2, angle);
+      ticks.push(`<line x1="${inner.x.toFixed(1)}" y1="${inner.y.toFixed(1)}" x2="${outer.x.toFixed(1)}" y2="${outer.y.toFixed(1)}" stroke="var(--text-muted)" stroke-width="1" opacity=".4"/>`);
+    }
+
+    const minP = polarToCartesian(cx, cy, radius + strokeWidth / 2 + 10, startAngle);
+    const maxP = polarToCartesian(cx, cy, radius + strokeWidth / 2 + 10, endAngle);
+
+    this.el.innerHTML = `
+      <svg viewBox="0 0 200 160" class="gauge-svg">
+        ${ticks.join('')}
+        <path class="gauge-bg" d="${bgPath}" stroke-width="${strokeWidth}"/>
+        <path class="gauge-fill" d="${bgPath}" stroke-width="${strokeWidth}" stroke="var(--success)"/>
+        <text class="gauge-value" x="${cx}" y="${cy + 8}" font-size="32">${min}</text>
+        <text class="gauge-unit" x="${cx}" y="${cy + 22}">${this.cfg.unit}</text>
+        <text class="gauge-label" x="${cx}" y="${cy + 38}">${label}</text>
+        <text class="gauge-minmax" x="${minP.x.toFixed(1)}" y="${minP.y.toFixed(1)}" text-anchor="end">${min}</text>
+        <text class="gauge-minmax" x="${maxP.x.toFixed(1)}" y="${maxP.y.toFixed(1)}" text-anchor="start">${max}</text>
+      </svg>`;
+
+    this.fillPath = this.el.querySelector('.gauge-fill');
+    this.valueText = this.el.querySelector('.gauge-value');
+    this.totalLen = this.fillPath.getTotalLength();
+    this.fillPath.style.strokeDasharray = this.totalLen;
+    this.fillPath.style.strokeDashoffset = this.totalLen;
+  }
+
+  update(val) {
+    const { min, max, decimals, zones } = this.cfg;
+    val = Math.max(min, Math.min(max, val));
+    this.value = val;
+    const pct = (val - min) / (max - min);
+    this.fillPath.style.strokeDashoffset = this.totalLen * (1 - pct);
+    this.valueText.textContent = typeof val === 'number' ? val.toFixed(decimals) : val;
+
+    for (const [lo, hi, color] of zones) {
+      if (pct >= lo && pct <= hi) { this.fillPath.style.stroke = color; break; }
+      if (pct > hi) this.fillPath.style.stroke = color;
+    }
+  }
+}
+
+// ═══════════════════════════════════════════════════════════
+//  SPARKLINE
+// ═══════════════════════════════════════════════════════════
+
+class Sparkline {
+  constructor(canvas, color = '#00e5ff') {
+    this.canvas = canvas;
+    this.ctx = canvas.getContext('2d');
+    this.color = color;
+    this.data = [];
+    this.maxPts = 60;
+    this._resize();
+  }
+
+  _resize() {
+    const rect = this.canvas.getBoundingClientRect();
+    const dpr = 1;
+    this.canvas.width = rect.width * dpr;
+    this.canvas.height = rect.height * dpr;
+    this.w = this.canvas.width;
+    this.h = this.canvas.height;
+  }
+
+  push(val) {
+    this.data.push(val);
+    if (this.data.length > this.maxPts) this.data.shift();
+    this.draw();
+  }
+
+  draw() {
+    const { ctx, w, h, data, color } = this;
+    ctx.clearRect(0, 0, w, h);
+    if (data.length < 2) return;
+    const min = Math.min(...data);
+    const max = Math.max(...data);
+    const range = max - min || 1;
+
+    ctx.beginPath();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.5;
+    ctx.lineJoin = 'round';
+    data.forEach((v, i) => {
+      const x = (i / (this.maxPts - 1)) * w;
+      const y = h - ((v - min) / range) * (h - 4) - 2;
+      i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+
+    ctx.lineTo((data.length - 1) / (this.maxPts - 1) * w, h);
+    ctx.lineTo(0, h);
+    ctx.closePath();
+    ctx.fillStyle = color.replace(')', ',0.08)').replace('rgb', 'rgba');
+    ctx.fill();
+  }
+}
+
+// ═══════════════════════════════════════════════════════════
+//  TRIP COMPUTER
+// ═══════════════════════════════════════════════════════════
+
+class TripComputer {
+  constructor() { this.reset(); }
+
+  reset() {
+    this.startTime = Date.now();
+    this.maxSpeed = 0;
+    this.maxRPM = 0;
+    this.speedSamples = [];
+    this.distanceKm = 0;
+    this.lastSpeedTime = null;
+    this.lastSpeed = 0;
+    this.speedHistory = [];
+  }
+
+  update(pid, value) {
+    const now = Date.now();
+    if (pid === '0D') {
+      if (this.lastSpeedTime) {
+        const dtHours = (now - this.lastSpeedTime) / 3600000;
+        this.distanceKm += this.lastSpeed * dtHours;
+      }
+      this.lastSpeed = value;
+      this.lastSpeedTime = now;
+      this.speedSamples.push(value);
+      this.speedHistory.push({ t: now, v: value });
+      if (this.speedHistory.length > 300) this.speedHistory.shift();
+      if (value > this.maxSpeed) this.maxSpeed = value;
+    }
+    if (pid === '0C' && value > this.maxRPM) this.maxRPM = value;
+  }
+
+  get elapsed() { return Date.now() - this.startTime; }
+  get avgSpeed() {
+    if (!this.speedSamples.length) return 0;
+    return this.speedSamples.reduce((a, b) => a + b, 0) / this.speedSamples.length;
+  }
+}
+
+// ═══════════════════════════════════════════════════════════
+//  APPLICATION
+// ═══════════════════════════════════════════════════════════
+
+class App {
+  constructor() {
+    this.conn = new OBDConnection();
+    this.data = new DataStore();
+    this.trip = new TripComputer();
+    this.gauges = {};
+    this.miniGauges = {};
+    this.metricCards = {};
+    this.sparklines = {};
+    this.supportedPIDs = new Set();
+    this.polling = false;
+    this.wakeLock = null;
+    this.vin = null;
+    this.confirmResolve = () => {};
+
+    this.conn.onDisconnect = () => this._handleDisconnect();
+    this.data.onChange((pid, val) => {
+      this._updateUI(pid, val);
+      this.trip.update(pid, val);
+    });
+  }
+
+  async connect(scanAll) {
+    try {
+      $('connect-screen').classList.add('hidden');
+      $('init-overlay').classList.add('show');
+      const log = $('init-log');
+      log.innerHTML = '';
+
+      const addLog = (msg, ok = null) => {
+        const line = document.createElement('div');
+        line.textContent = (ok === true ? '\u2713 ' : ok === false ? '\u2717 ' : '  ') + msg;
+        if (ok === true) line.className = 'ok';
+        if (ok === false) line.className = 'err';
+        log.appendChild(line);
+        log.scrollTop = log.scrollHeight;
+      };
+
+      addLog('Requesting BLE device...');
+      await this.conn.connect(scanAll);
+      addLog('Connected to ' + (this.conn.device.name || 'OBD adapter'), true);
+
+      await this.conn.init(addLog);
+
+      addLog('Discovering supported PIDs...');
+      this.supportedPIDs = await this.conn.getSupportedPIDs();
+      addLog(`Found ${this.supportedPIDs.size} supported PIDs`, true);
+
+      addLog('Reading VIN...');
+      this.vin = await this.conn.getVIN();
+      addLog(this.vin ? 'VIN: ' + this.vin : 'VIN not available', !!this.vin);
+
+      this._buildDashboard();
+      this._updateStatusBar(true);
+      this._populateInfo();
+
+      $('init-overlay').classList.remove('show');
+      $('app').style.display = 'flex';
+
+      await this._requestWakeLock();
+      this.startPolling();
+      toast('Connected — streaming live data', 'success');
+
+    } catch (e) {
+      $('init-overlay').classList.remove('show');
+      $('connect-screen').classList.remove('hidden');
+      if (e.name !== 'NotFoundError') {
+        toast('Connection failed: ' + e.message, 'error');
+      }
+    }
+  }
+
+  disconnect() {
+    this.polling = false;
+    this.conn.disconnect();
+    this._releaseWakeLock();
+    $('app').style.display = 'none';
+    $('connect-screen').classList.remove('hidden');
+    this.data.clear();
+    toast('Disconnected');
+  }
+
+  _handleDisconnect() {
+    this.polling = false;
+    this._updateStatusBar(false);
+    toast('Connection lost — attempting reconnect...', 'error');
+    this._attemptReconnect();
+  }
+
+  async _attemptReconnect() {
+    for (let i = 0; i < 10; i++) {
+      $('conn-text').textContent = `Reconnecting (${i + 1}/10)...`;
+      $('conn-dot').className = 'status-dot connecting';
+      await sleep(3000);
+      const ok = await this.conn.reconnect();
+      if (ok) {
+        this._updateStatusBar(true);
+        this.startPolling();
+        toast('Reconnected', 'success');
+        return;
+      }
+    }
+    toast('Could not reconnect. Tap Connect to try again.', 'error');
+    this.disconnect();
+  }
+
+  _updateStatusBar(connected) {
+    $('conn-dot').className = 'status-dot ' + (connected ? 'connected' : '');
+    $('conn-text').textContent = connected
+      ? (this.conn.device?.name || 'OBD-II')
+      : 'Disconnected';
+    $('proto-pill').textContent = this.conn.protocol;
+    $('proto-pill').style.display = connected ? '' : 'none';
+    $('pid-pill').textContent = this.supportedPIDs.size + ' PIDs';
+    $('pid-pill').style.display = connected ? '' : 'none';
+    $('btn-disconnect').style.display = connected ? '' : 'none';
+  }
+
+  _buildDashboard() {
+    const pg = $('primary-gauges');
+    pg.innerHTML = '';
+    for (const gc of GAUGE_CONFIGS) {
+      if (!this.supportedPIDs.has(gc.pid) && gc.pid !== '0C' && gc.pid !== '0D') continue;
+      const wrap = document.createElement('div');
+      wrap.className = 'gauge-wrap';
+      const container = document.createElement('div');
+      container.className = 'gauge-container';
+      wrap.appendChild(container);
+      pg.appendChild(wrap);
+      this.gauges[gc.pid] = new Gauge(container, gc);
+    }
+
+    const sg = $('secondary-gauges');
+    sg.innerHTML = '';
+    for (const mc of MINI_GAUGE_CONFIGS) {
+      if (!this.supportedPIDs.has(mc.pid)) continue;
+      const el = document.createElement('div');
+      el.className = 'mini-gauge';
+      el.innerHTML = `<div class="mg-val">--<span class="mg-unit">${mc.unit}</span></div><div class="mg-label">${mc.label}</div>`;
+      sg.appendChild(el);
+      this.miniGauges[mc.pid] = el.querySelector('.mg-val');
+    }
+
+    const sections = $('metric-sections');
+    sections.innerHTML = '';
+    const cats = {};
+    for (const [pid, def] of Object.entries(PID_DEFS)) {
+      if (!this.supportedPIDs.has(pid)) continue;
+      if (GAUGE_CONFIGS.some(g => g.pid === pid)) continue;
+      if (MINI_GAUGE_CONFIGS.some(g => g.pid === pid)) continue;
+      if (def.cat === 'info') continue;
+      if (!cats[def.cat]) cats[def.cat] = [];
+      cats[def.cat].push(pid);
+    }
+
+    const catNames = { engine: 'Engine', fuel: 'Fuel System', electrical: 'Electrical', diag: 'Diagnostics' };
+    for (const [cat, pids] of Object.entries(cats)) {
+      const label = document.createElement('div');
+      label.className = 'section-label';
+      label.textContent = catNames[cat] || cat;
+      sections.appendChild(label);
+
+      const grid = document.createElement('div');
+      grid.className = 'metrics-grid';
+      for (const pid of pids) {
+        const def = PID_DEFS[pid];
+        const card = document.createElement('div');
+        card.className = 'metric-card';
+        card.innerHTML = `
+          <div class="mc-label">${def.name}</div>
+          <div class="mc-row"><span class="mc-val">--</span><span class="mc-unit">${def.unit}</span></div>
+          <canvas height="20"></canvas>`;
+        grid.appendChild(card);
+        this.metricCards[pid] = card.querySelector('.mc-val');
+        this.sparklines[pid] = new Sparkline(card.querySelector('canvas'));
+      }
+      sections.appendChild(grid);
+    }
+
+    this._buildTripView();
+  }
+
+  _buildTripView() {
+    const grid = $('trip-grid');
+    grid.innerHTML = '';
+    const items = [
+      { id: 'trip-time', label: 'Duration', val: '00:00', unit: '' },
+      { id: 'trip-dist', label: 'Distance', val: '0.0', unit: 'km' },
+      { id: 'trip-avg-speed', label: 'Avg Speed', val: '0', unit: 'km/h' },
+      { id: 'trip-max-speed', label: 'Max Speed', val: '0', unit: 'km/h' },
+      { id: 'trip-max-rpm', label: 'Max RPM', val: '0', unit: 'rpm' },
+      { id: 'trip-samples', label: 'Data Points', val: '0', unit: '' },
+    ];
+    for (const item of items) {
+      const card = document.createElement('div');
+      card.className = 'trip-card';
+      card.innerHTML = `<div class="tc-val" id="${item.id}">${item.val}<span class="tc-unit">${item.unit}</span></div><div class="tc-label">${item.label}</div>`;
+      grid.appendChild(card);
+    }
+  }
+
+  _updateUI(pid, value) {
+    if (this.gauges[pid]) this.gauges[pid].update(value);
+    if (this.miniGauges[pid]) {
+      const def = PID_DEFS[pid];
+      this.miniGauges[pid].innerHTML = `${typeof value === 'number' ? value.toFixed(def?.name?.includes('Temp') ? 0 : 1) : value}<span class="mg-unit">${def?.unit || ''}</span>`;
+    }
+    if (this.metricCards[pid]) {
+      const def = PID_DEFS[pid];
+      this.metricCards[pid].textContent = typeof value === 'number' ? (Number.isInteger(value) ? value : value.toFixed(1)) : value;
+    }
+    if (this.sparklines[pid]) this.sparklines[pid].push(value);
+  }
+
+  _populateInfo() {
+    const vr = $('vehicle-rows');
+    const vinRow = (l, v) => `<div class="info-row"><span class="ir-label">${l}</span><span class="ir-value">${v}</span></div>`;
+    let html = vinRow('VIN', this.vin || 'N/A');
+    const ft = this.data.get('51');
+    if (ft !== undefined) html += vinRow('Fuel Type', FUEL_TYPES[ft] || ft);
+    const obs = this.data.get('1C');
+    if (obs !== undefined) html += vinRow('OBD Standard', OBD_STANDARDS[obs] || obs);
+    vr.innerHTML = html;
+
+    const ar = $('adapter-rows');
+    ar.innerHTML = vinRow('Device', this.conn.device?.name || 'Unknown')
+      + vinRow('Protocol', this.conn.protocol)
+      + vinRow('Supported PIDs', this.supportedPIDs.size);
+
+    $('pid-list').textContent = [...this.supportedPIDs].sort().map(p => {
+      const def = PID_DEFS[p];
+      return def ? `${p} (${def.name})` : p;
+    }).join(', ');
+  }
+
+  startPolling() {
+    this.polling = true;
+    this._pollGroup([...FAST_PIDS].filter(p => this.supportedPIDs.has(p)), 500);
+    this._pollGroup([...MED_PIDS].filter(p => this.supportedPIDs.has(p)), 2000);
+    this._pollGroup([...SLOW_PIDS].filter(p => this.supportedPIDs.has(p)), 10000);
+    this._pollTrip();
+  }
+
+  async _pollGroup(pids, interval) {
+    while (this.polling && this.conn.connected) {
+      for (const pid of pids) {
+        if (!this.polling) return;
+        const bytes = await this.conn.queryPID(pid);
+        if (bytes) {
+          const def = PID_DEFS[pid];
+          if (def) {
+            const val = def.bytes === 1 ? def.decode(bytes[0] || 0) : def.decode(bytes[0] || 0, bytes[1] || 0);
+            this.data.set(pid, val);
+          }
+        }
+        await sleep(50);
+      }
+      await sleep(interval);
+    }
+  }
+
+  async _pollTrip() {
+    while (this.polling) {
+      const t = this.trip;
+      const elapsed = t.elapsed;
+      const mins = Math.floor(elapsed / 60000);
+      const secs = Math.floor((elapsed % 60000) / 1000);
+      const hours = Math.floor(mins / 60);
+
+      const timeEl = $('trip-time');
+      if (timeEl) {
+        timeEl.innerHTML = hours > 0
+          ? `${hours}:${String(mins % 60).padStart(2,'0')}:${String(secs).padStart(2,'0')}`
+          : `${String(mins).padStart(2,'0')}:${String(secs).padStart(2,'0')}`;
+      }
+      const distEl = $('trip-dist');
+      if (distEl) distEl.innerHTML = `${t.distanceKm.toFixed(1)}<span class="tc-unit">km</span>`;
+      const avgEl = $('trip-avg-speed');
+      if (avgEl) avgEl.innerHTML = `${t.avgSpeed.toFixed(0)}<span class="tc-unit">km/h</span>`;
+      const maxSEl = $('trip-max-speed');
+      if (maxSEl) maxSEl.innerHTML = `${t.maxSpeed}<span class="tc-unit">km/h</span>`;
+      const maxREl = $('trip-max-rpm');
+      if (maxREl) maxREl.innerHTML = `${t.maxRPM}<span class="tc-unit">rpm</span>`;
+      const sampEl = $('trip-samples');
+      if (sampEl) sampEl.innerHTML = `${t.speedSamples.length}`;
+
+      this._drawTripChart();
+      await sleep(1000);
+    }
+  }
+
+  _drawTripChart() {
+    const canvas = $('trip-chart');
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    const rect = canvas.getBoundingClientRect();
+    canvas.width = rect.width;
+    canvas.height = rect.height;
+    const { width: w, height: h } = canvas;
+    const hist = this.trip.speedHistory;
+
+    ctx.clearRect(0, 0, w, h);
+    if (hist.length < 2) {
+      ctx.fillStyle = '#4a4a80';
+      ctx.font = '12px Inter, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('Speed history will appear here', w / 2, h / 2);
+      return;
+    }
+
+    const maxV = Math.max(20, ...hist.map(h => h.v));
+    const minT = hist[0].t;
+    const maxT = hist[hist.length - 1].t;
+    const rangeT = maxT - minT || 1;
+
+    ctx.strokeStyle = '#1e1e55';
+    ctx.lineWidth = 0.5;
+    for (let i = 0; i <= 4; i++) {
+      const y = h - (i / 4) * h;
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
+    }
+
+    ctx.beginPath();
+    ctx.strokeStyle = '#00e5ff';
+    ctx.lineWidth = 2;
+    ctx.lineJoin = 'round';
+    hist.forEach((pt, i) => {
+      const x = ((pt.t - minT) / rangeT) * w;
+      const y = h - (pt.v / maxV) * (h - 8) - 4;
+      i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+
+    const lastPt = hist[hist.length - 1];
+    const lx = ((lastPt.t - minT) / rangeT) * w;
+    const ly = h - (lastPt.v / maxV) * (h - 8) - 4;
+    ctx.beginPath();
+    ctx.arc(lx, ly, 3, 0, Math.PI * 2);
+    ctx.fillStyle = '#00e5ff';
+    ctx.fill();
+
+    ctx.fillStyle = '#8080bb';
+    ctx.font = '10px JetBrains Mono, monospace';
+    ctx.textAlign = 'left';
+    ctx.fillText('0', 4, h - 4);
+    ctx.fillText(maxV + ' km/h', 4, 12);
+  }
+
+  async scanDTCs() {
+    toast('Scanning for trouble codes...');
+    const list = $('dtc-list');
+    list.innerHTML = '<div class="dtc-empty">Scanning...</div>';
+
+    const confirmed = await this.conn.getDTCs();
+    const pending = await this.conn.getPendingDTCs();
+    const all = [...confirmed, ...pending];
+
+    if (all.length === 0) {
+      list.innerHTML = '<div class="dtc-empty">No trouble codes found</div>';
+      $('mil-icon').className = 'mil-indicator mil-off';
+      $('mil-title').textContent = 'No Fault Codes';
+      $('mil-subtitle').textContent = 'All systems OK';
+      toast('No trouble codes found', 'success');
+      return;
+    }
+
+    $('mil-icon').className = 'mil-indicator mil-on';
+    $('mil-title').textContent = `${confirmed.length} Active Code${confirmed.length !== 1 ? 's' : ''}`;
+    $('mil-subtitle').textContent = pending.length ? `+ ${pending.length} pending` : 'Check engine light on';
+
+    list.innerHTML = all.map(dtc =>
+      `<div class="dtc-item${dtc.pending ? ' pending' : ''}">
+        <div class="dtc-code">${dtc.code}${dtc.pending ? ' (pending)' : ''}</div>
+        <div class="dtc-desc">${dtc.desc}</div>
+      </div>`
+    ).join('');
+
+    toast(`Found ${all.length} trouble code(s)`, 'error');
+  }
+
+  async clearDTCs() {
+    const confirmed = await this._confirm(
+      'Clear Trouble Codes',
+      'This will clear all DTCs and reset the MIL. The engine light will turn off. Some monitors may need to be re-run. Continue?'
+    );
+    if (!confirmed) return;
+
+    try {
+      await this.conn.clearDTCs();
+      $('dtc-list').innerHTML = '<div class="dtc-empty">Codes cleared</div>';
+      $('mil-icon').className = 'mil-indicator mil-off';
+      $('mil-title').textContent = 'Codes Cleared';
+      $('mil-subtitle').textContent = 'Engine light reset';
+      toast('Trouble codes cleared', 'success');
+    } catch (e) {
+      toast('Failed to clear codes: ' + e.message, 'error');
+    }
+  }
+
+  _confirm(title, msg) {
+    return new Promise(resolve => {
+      $('confirm-title').textContent = title;
+      $('confirm-msg').textContent = msg;
+      $('confirm-dialog').classList.add('show');
+      this.confirmResolve = (val) => { resolve(val); };
+    });
+  }
+
+  exportCSV() {
+    const pids = Object.keys(this.data.current).filter(p => PID_DEFS[p]);
+    if (!pids.length) { toast('No data to export', 'error'); return; }
+    const headers = ['Timestamp', ...pids.map(p => `${PID_DEFS[p].name} (${PID_DEFS[p].unit})`)];
+    const maxLen = Math.max(...pids.map(p => (this.data.history[p] || []).length));
+    let csv = headers.join(',') + '\n';
+    for (let i = 0; i < maxLen; i++) {
+      const row = [new Date(this.trip.startTime + i * 1000).toISOString()];
+      for (const p of pids) {
+        const h = this.data.history[p] || [];
+        row.push(h[i] !== undefined ? h[i] : '');
+      }
+      csv += row.join(',') + '\n';
+    }
+    const blob = new Blob([csv], { type: 'text/csv' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = `obd-data-${new Date().toISOString().slice(0,10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    toast('CSV exported');
+  }
+
+  async _requestWakeLock() {
+    try {
+      if ('wakeLock' in navigator) {
+        this.wakeLock = await navigator.wakeLock.request('screen');
+      }
+    } catch (e) { /* not critical */ }
+  }
+
+  _releaseWakeLock() {
+    if (this.wakeLock) {
+      this.wakeLock.release();
+      this.wakeLock = null;
+    }
+  }
+}
+
+// ═══════════════════════════════════════════════════════════
+//  CHECK BROWSER SUPPORT & INIT
+// ═══════════════════════════════════════════════════════════
+
+if (!navigator.bluetooth) {
+  $('btn-connect').disabled = true;
+  $('btn-connect').textContent = 'Web Bluetooth Not Supported';
+  $('btn-connect').style.opacity = '.5';
+  document.querySelector('#connect-screen p').textContent =
+    'Web Bluetooth is required. Use Chrome on Android or desktop. Safari and Firefox are not supported.';
+}
+
+const app = new App();
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && app.conn.connected && !app.polling) {
+    app.startPolling();
+    app._requestWakeLock();
+  }
+});
+</script>
+</body>
+</html>
