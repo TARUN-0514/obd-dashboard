@@ -699,14 +699,26 @@ class OBDConnection {
 
   parseResponse(resp, expectedPID) {
     if (!resp || resp.includes('NO DATA') || resp.includes('ERROR')) return null;
-    const lines = resp.split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('SEARCHING'));
+    const clean = resp.replace(/[\r\n>]/g, '\n').replace(/SEARCHING\.\.\./gi, '');
+    const lines = clean.split('\n').map(l => l.trim()).filter(Boolean);
+    const target = '41' + expectedPID.toUpperCase();
     for (const line of lines) {
-      const parts = line.split(' ').filter(Boolean);
+      const parts = line.split(/\s+/).filter(Boolean);
       if (parts.length >= 2 && parts[0] === '41' && parts[1].toUpperCase() === expectedPID.toUpperCase()) {
         const bytes = parts.slice(2).map(h => parseInt(h, 16));
+        if (this._debugLog) this._debugLog.push({pid: expectedPID, raw: line, bytes});
+        return bytes;
+      }
+      const nospace = line.replace(/\s/g, '').toUpperCase();
+      if (nospace.startsWith(target) && nospace.length >= target.length + 2) {
+        const hex = nospace.slice(target.length);
+        const bytes = [];
+        for (let i = 0; i < hex.length; i += 2) bytes.push(parseInt(hex.substring(i, i + 2), 16));
+        if (this._debugLog) this._debugLog.push({pid: expectedPID, raw: line, bytes, nospace: true});
         return bytes;
       }
     }
+    if (this._debugLog) this._debugLog.push({pid: expectedPID, raw: resp.substring(0, 80), miss: true});
     return null;
   }
 
@@ -1265,6 +1277,27 @@ class App {
       const def = PID_DEFS[p];
       return def ? `${p} (${def.name})` : p;
     }).join(', ');
+
+    this.conn._debugLog = [];
+    const debugBtn = document.createElement('button');
+    debugBtn.textContent = 'Show Debug Log';
+    debugBtn.style.cssText = 'margin:12px;padding:10px 16px;background:#1e1e55;color:#00e5ff;border:1px solid #00e5ff;border-radius:8px;font-family:var(--mono);font-size:13px;cursor:pointer';
+    debugBtn.onclick = () => {
+      const log = this.conn._debugLog || [];
+      const last30 = log.slice(-30);
+      const el = $('debug-output');
+      el.textContent = last30.map(e => {
+        if (e.miss) return `PID ${e.pid}: MISS | raw: ${e.raw}`;
+        return `PID ${e.pid}: [${e.bytes.join(',')}]${e.nospace ? ' (nospace)' : ''} | raw: ${e.raw}`;
+      }).join('\n');
+      el.style.display = 'block';
+    };
+    const debugOut = document.createElement('pre');
+    debugOut.id = 'debug-output';
+    debugOut.style.cssText = 'display:none;margin:12px;padding:12px;background:#07071a;color:#00e676;border:1px solid #1e1e55;border-radius:8px;font-size:11px;font-family:var(--mono);overflow-x:auto;white-space:pre-wrap;word-break:break-all;max-height:300px;overflow-y:auto';
+    const infoContent = $('pid-list').parentElement;
+    infoContent.appendChild(debugBtn);
+    infoContent.appendChild(debugOut);
   }
 
   startPolling() {
