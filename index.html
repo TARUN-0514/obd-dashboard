@@ -1122,6 +1122,7 @@ class App {
 
   disconnect() {
     this.polling = false;
+    if (this._watchdog) { clearInterval(this._watchdog); this._watchdog = null; }
     this.conn.disconnect();
     this._releaseWakeLock();
     $('app').style.display = 'none';
@@ -1307,8 +1308,49 @@ class App {
   startPolling() {
     this.polling = true;
     this._pollCycle = 0;
+    this._lastGoodRead = Date.now();
+    this._consecutiveTimeouts = 0;
     this._pollLoop();
     this._pollTrip();
+    this._startWatchdog();
+  }
+
+  _startWatchdog() {
+    if (this._watchdog) clearInterval(this._watchdog);
+    this._watchdog = setInterval(async () => {
+      if (!this.polling || !this.conn.connected) return;
+      const staleSec = (Date.now() - this._lastGoodRead) / 1000;
+      if (staleSec > 15) {
+        toast(`Data stale ${staleSec.toFixed(0)}s — resetting...`, 'warning');
+        await this._resetAdapter();
+      }
+    }, 5000);
+  }
+
+  async _resetAdapter() {
+    try {
+      this.conn._sending = false;
+      this.conn.buffer = '';
+      if (this.conn.resolver) { const r = this.conn.resolver; this.conn.resolver = null; r(''); }
+      await sleep(300);
+      await this.conn.send('ATZ', 4000);
+      await sleep(1000);
+      await this.conn.send('ATE0', 2000);
+      await sleep(100);
+      await this.conn.send('ATS1', 2000);
+      await sleep(100);
+      await this.conn.send('ATH0', 2000);
+      await sleep(100);
+      await this.conn.send('ATSP6', 2000);
+      await sleep(200);
+      this._consecutiveTimeouts = 0;
+      this._lastGoodRead = Date.now();
+      toast('Adapter reset — resuming', 'success');
+    } catch (e) {
+      toast('Reset failed — reconnecting...', 'error');
+      this.polling = false;
+      this._handleDisconnect();
+    }
   }
 
   async _pollLoop() {
@@ -1320,21 +1362,24 @@ class App {
       for (const pid of fast) {
         if (!this.polling) return;
         await this._queryAndStore(pid);
+        await sleep(80);
       }
       if (this._pollCycle % 4 === 0) {
         for (const pid of med) {
           if (!this.polling) return;
           await this._queryAndStore(pid);
+          await sleep(80);
         }
       }
       if (this._pollCycle % 20 === 0) {
         for (const pid of slow) {
           if (!this.polling) return;
           await this._queryAndStore(pid);
+          await sleep(80);
         }
       }
       this._pollCycle++;
-      await sleep(100);
+      await sleep(200);
     }
   }
 
@@ -1342,6 +1387,7 @@ class App {
     const bytes = await this.conn.queryPID(pid);
     if (bytes) {
       this._consecutiveTimeouts = 0;
+      this._lastGoodRead = Date.now();
       const def = PID_DEFS[pid];
       if (def) {
         const val = def.bytes === 1 ? def.decode(bytes[0] || 0) : def.decode(bytes[0] || 0, bytes[1] || 0);
@@ -1349,25 +1395,9 @@ class App {
       }
     } else {
       this._consecutiveTimeouts = (this._consecutiveTimeouts || 0) + 1;
-      if (this._consecutiveTimeouts >= 10) {
+      if (this._consecutiveTimeouts >= 8) {
         this._consecutiveTimeouts = 0;
-        toast('Connection stalled — resetting adapter...', 'warning');
-        try {
-          this.conn._sending = false;
-          this.conn.buffer = '';
-          this.conn.resolver = null;
-          await this.conn.send('ATZ', 3000);
-          await sleep(500);
-          await this.conn.send('ATE0');
-          await this.conn.send('ATS1');
-          await this.conn.send('ATH0');
-          await this.conn.send('ATSP6');
-          toast('Adapter reset — resuming', 'success');
-        } catch (e) {
-          toast('Reset failed — reconnecting...', 'error');
-          this.polling = false;
-          this._handleDisconnect();
-        }
+        await this._resetAdapter();
       }
     }
   }
