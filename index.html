@@ -1054,15 +1054,32 @@ class TripComputer {
     }
     if (pid === '0C') {
       if (value > this.maxRPM) this.maxRPM = value;
+      this.lastRPM = value;
       this.rpmHistory.push({ t: now, v: value });
       if (this.rpmHistory.length > 600) this.rpmHistory.shift();
     }
     if (pid === '10' && value > 0) {
+      this._hasMAF = true;
       if (this.lastFuelTime) {
         const dtSec = (now - this.lastFuelTime) / 1000;
         const fuelGPerSec = value;
-        const fuelLPerSec = fuelGPerSec / 820;
+        const fuelLPerSec = fuelGPerSec / 750;
         this.fuelUsedL += fuelLPerSec * dtSec;
+      }
+      this.lastFuelTime = now;
+    }
+    if (pid === '04' && !this._hasMAF && this.lastRPM > 0) {
+      const rpm = this.lastRPM;
+      const loadPct = value / 100;
+      const displacementL = 1.197;
+      const volEff = 0.85;
+      const airDensity = 1.184;
+      const mafEst = (rpm * displacementL * airDensity * volEff * loadPct) / 120;
+      const fuelGPerSec = mafEst / 14.7;
+      const fuelLPerSec = fuelGPerSec / 750;
+      if (this.lastFuelTime) {
+        const dtSec = (now - this.lastFuelTime) / 1000;
+        if (dtSec > 0 && dtSec < 10) this.fuelUsedL += fuelLPerSec * dtSec;
       }
       this.lastFuelTime = now;
     }
